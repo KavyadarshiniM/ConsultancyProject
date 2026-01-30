@@ -23,10 +23,12 @@ mongoose
     const authRoutes = require("./routes/authRoutes");
     const employeeRoutes = require("./routes/employeeRoutes"); 
     const managerRoutes = require("./routes/managerRoutes");
+    const adminRoutes = require("./routes/adminRoutes");
     
     app.use("/api/auth", authRoutes);
     app.use("/api/employee", employeeRoutes);  // ← ADDED
     app.use("/api/manager", managerRoutes);
+    app.use("/api/admin", adminRoutes);
     
     console.log("Models and routes loaded successfully");
   })
