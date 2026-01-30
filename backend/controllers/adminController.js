@@ -1,788 +1,1090 @@
-const User = require("../models/User");
-const Department = require("../models/Department");
-const Stock = require("../models/Stock");
-const bcrypt = require("bcryptjs");
+import React, { useState, useEffect } from "react";
+import { useNavigate } from "react-router-dom";
+import {
+  getDashboardStats,
+  getAllDepartments,
+  createDepartment,
+  updateDepartment,
+  deleteDepartment,
+  getAllUsers,
+  createUser,
+  updateUser,
+  deleteUser,
+  getAllStocks,
+  createStock,
+  updateStock,
+  deleteStock,
+  getDepartmentReport,
+  getStockSummaryReport,
+  getLowStockAlerts
+} from "../services/adminService";
+import "./AdminDashboard.css";
 
-// ==================== DASHBOARD ANALYTICS ====================
+const AdminDashboard = ({ user: propUser, onLogout: propOnLogout }) => {
+  const navigate = useNavigate();
+  const [user, setUser] = useState(propUser || null);
+  const [activeTab, setActiveTab] = useState("dashboard");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
+  const [successMessage, setSuccessMessage] = useState(null);
 
-// Get comprehensive dashboard statistics
-exports.getDashboardStats = async (req, res) => {
-  try {
-    // Count statistics
-    const totalDepartments = await Department.countDocuments({ isActive: true });
-    const totalUsers = await User.countDocuments({ isActive: true });
-    const totalManagers = await User.countDocuments({ role: "manager", isActive: true });
-    const totalEmployees = await User.countDocuments({ role: "employee", isActive: true });
-    const totalStockItems = await Stock.countDocuments();
+  // Dashboard states
+  const [dashboardStats, setDashboardStats] = useState(null);
+  const [lowStockAlerts, setLowStockAlerts] = useState([]);
 
-    // Department-wise statistics
-    const departmentStats = await Department.aggregate([
-      { $match: { isActive: true } },
-      {
-        $lookup: {
-          from: "users",
-          localField: "_id",
-          foreignField: "departmentId",
-          as: "employees"
+  // Department states
+  const [departments, setDepartments] = useState([]);
+  const [showDepartmentModal, setShowDepartmentModal] = useState(false);
+  const [editingDepartment, setEditingDepartment] = useState(null);
+  const [departmentForm, setDepartmentForm] = useState({
+    name: "",
+    description: "",
+    managerId: "",
+    isActive: true
+  });
+
+  // User states
+  const [users, setUsers] = useState([]);
+  const [showUserModal, setShowUserModal] = useState(false);
+  const [editingUser, setEditingUser] = useState(null);
+  const [userForm, setUserForm] = useState({
+    fullName: "",
+    email: "",
+    password: "",
+    role: "employee",
+    departmentId: "",
+    isActive: true
+  });
+
+  // Stock states
+  const [stocks, setStocks] = useState([]);
+  const [showStockModal, setShowStockModal] = useState(false);
+  const [editingStock, setEditingStock] = useState(null);
+  const [stockForm, setstockForm] = useState({
+    departmentId: "",
+    itemName: "",
+    category: "",
+    quantity: "",
+    unit: "",
+    remarks: ""
+  });
+
+  // Search and filter
+  const [searchTerm, setSearchTerm] = useState("");
+  const [roleFilter, setRoleFilter] = useState("All Roles");
+  const [departmentFilter, setDepartmentFilter] = useState("All Departments");
+  const [categoryFilter, setCategoryFilter] = useState("All Categories");
+
+  // Authentication check on component mount
+  useEffect(() => {
+    if (!propUser) {
+      const userData = localStorage.getItem("user");
+      if (!userData) {
+        navigate("/");
+        return;
+      }
+      
+      try {
+        const parsedUser = JSON.parse(userData);
+        
+        // Verify user is an admin
+        if (parsedUser.role !== "admin") {
+          localStorage.removeItem("user");
+          navigate("/");
+          return;
         }
-      },
-      {
-        $lookup: {
-          from: "stocks",
-          localField: "_id",
-          foreignField: "departmentId",
-          as: "stocks"
-        }
-      },
-      {
-        $project: {
-          name: 1,
-          employeeCount: { $size: "$employees" },
-          stockItemCount: { $size: "$stocks" },
-          totalStockValue: { $sum: "$stocks.quantity" }
-        }
-      }
-    ]);
-
-    // Recent activities
-    const recentStockUpdates = await Stock.find()
-      .populate("departmentId", "name")
-      .populate("lastUpdatedBy", "fullName email")
-      .sort({ updatedAt: -1 })
-      .limit(10);
-
-    const recentUsers = await User.find()
-      .populate("departmentId", "name")
-      .select("-password")
-      .sort({ createdAt: -1 })
-      .limit(10);
-
-    // Stock category distribution
-    const stockByCategory = await Stock.aggregate([
-      {
-        $group: {
-          _id: "$category",
-          count: { $sum: 1 },
-          totalQuantity: { $sum: "$quantity" }
-        }
-      }
-    ]);
-
-    res.status(200).json({
-      success: true,
-      data: {
-        overview: {
-          totalDepartments,
-          totalUsers,
-          totalManagers,
-          totalEmployees,
-          totalStockItems
-        },
-        departmentStats,
-        recentStockUpdates,
-        recentUsers,
-        stockByCategory
-      }
-    });
-  } catch (error) {
-    console.error("Get dashboard stats error:", error);
-    res.status(500).json({
-      success: false,
-      message: "Failed to fetch dashboard statistics",
-      error: error.message
-    });
-  }
-};
-
-// ==================== DEPARTMENT MANAGEMENT ====================
-
-// Get all departments with detailed information
-exports.getAllDepartments = async (req, res) => {
-  try {
-    const departments = await Department.find()
-      .populate("managerId", "fullName email")
-      .sort({ name: 1 });
-
-    // Get employee count and stock count for each department
-    const departmentsWithStats = await Promise.all(
-      departments.map(async (dept) => {
-        const employeeCount = await User.countDocuments({ 
-          departmentId: dept._id,
-          isActive: true 
-        });
-        const stockCount = await Stock.countDocuments({ 
-          departmentId: dept._id 
-        });
-
-        return {
-          ...dept.toObject(),
-          employeeCount,
-          stockCount
-        };
-      })
-    );
-
-    res.status(200).json({
-      success: true,
-      data: departmentsWithStats
-    });
-  } catch (error) {
-    console.error("Get all departments error:", error);
-    res.status(500).json({
-      success: false,
-      message: "Failed to fetch departments",
-      error: error.message
-    });
-  }
-};
-
-// Create a new department
-exports.createDepartment = async (req, res) => {
-  try {
-    const { name, description, managerId } = req.body;
-
-    // Check if department name already exists
-    const existingDept = await Department.findOne({ name });
-    if (existingDept) {
-      return res.status(400).json({
-        success: false,
-        message: "Department with this name already exists"
-      });
-    }
-
-    // If managerId is provided, verify the user exists and is a manager
-    if (managerId) {
-      const manager = await User.findById(managerId);
-      if (!manager) {
-        return res.status(404).json({
-          success: false,
-          message: "Manager not found"
-        });
-      }
-      if (manager.role !== "manager") {
-        return res.status(400).json({
-          success: false,
-          message: "Selected user is not a manager"
-        });
+        
+        setUser(parsedUser);
+      } catch (error) {
+        console.error("Error parsing user data:", error);
+        localStorage.removeItem("user");
+        navigate("/");
       }
     }
+  }, [navigate, propUser]);
 
-    const department = await Department.create({
-      name,
-      description,
-      managerId: managerId || null
-    });
-
-    res.status(201).json({
-      success: true,
-      message: "Department created successfully",
-      data: department
-    });
-  } catch (error) {
-    console.error("Create department error:", error);
-    res.status(500).json({
-      success: false,
-      message: "Failed to create department",
-      error: error.message
-    });
-  }
-};
-
-// Update a department
-exports.updateDepartment = async (req, res) => {
-  try {
-    const { departmentId } = req.params;
-    const { name, description, managerId, isActive } = req.body;
-
-    const department = await Department.findById(departmentId);
-    if (!department) {
-      return res.status(404).json({
-        success: false,
-        message: "Department not found"
-      });
-    }
-
-    // Check if new name conflicts with existing department
-    if (name && name !== department.name) {
-      const existingDept = await Department.findOne({ name });
-      if (existingDept) {
-        return res.status(400).json({
-          success: false,
-          message: "Department with this name already exists"
-        });
+  // Fetch data based on active tab
+  useEffect(() => {
+    if (user) {
+      if (activeTab === "dashboard") {
+        fetchDashboardData();
+      } else if (activeTab === "departments") {
+        fetchDepartments();
+      } else if (activeTab === "users") {
+        fetchUsers();
+        fetchDepartments(); // For department dropdown
+      } else if (activeTab === "stocks") {
+        fetchStocks();
+        fetchDepartments(); // For department dropdown
       }
     }
+  }, [activeTab, user]);
 
-    // If managerId is being updated, verify the user
-    if (managerId !== undefined && managerId !== null) {
-      const manager = await User.findById(managerId);
-      if (!manager) {
-        return res.status(404).json({
-          success: false,
-          message: "Manager not found"
-        });
-      }
-      if (manager.role !== "manager") {
-        return res.status(400).json({
-          success: false,
-          message: "Selected user is not a manager"
-        });
-      }
+  // Handle logout - FIXED VERSION
+  const handleLogout = () => {
+    // Remove user data from localStorage
+    localStorage.removeItem("user");
+    
+    if (propOnLogout) {
+      // If parent component provided logout handler, use it
+      propOnLogout();
+    } else {
+      // Force page reload to reset app state and go to login
+      window.location.href = "/";
     }
+  };
 
-    // Update fields
-    if (name) department.name = name;
-    if (description !== undefined) department.description = description;
-    if (managerId !== undefined) department.managerId = managerId;
-    if (isActive !== undefined) department.isActive = isActive;
+  // ==================== DASHBOARD FUNCTIONS ====================
 
-    await department.save();
-
-    res.status(200).json({
-      success: true,
-      message: "Department updated successfully",
-      data: department
-    });
-  } catch (error) {
-    console.error("Update department error:", error);
-    res.status(500).json({
-      success: false,
-      message: "Failed to update department",
-      error: error.message
-    });
-  }
-};
-
-// Delete a department (soft delete)
-exports.deleteDepartment = async (req, res) => {
-  try {
-    const { departmentId } = req.params;
-
-    const department = await Department.findById(departmentId);
-    if (!department) {
-      return res.status(404).json({
-        success: false,
-        message: "Department not found"
-      });
+  const fetchDashboardData = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [statsRes, alertsRes] = await Promise.all([
+        getDashboardStats(),
+        getLowStockAlerts(10)
+      ]);
+      setDashboardStats(statsRes.data.data);
+      setLowStockAlerts(alertsRes.data.data.items);
+    } catch (err) {
+      setError(err.response?.data?.message || "Failed to load dashboard data");
+    } finally {
+      setLoading(false);
     }
+  };
 
-    // Check if department has active users
-    const activeUsers = await User.countDocuments({
-      departmentId,
+  // ==================== DEPARTMENT FUNCTIONS ====================
+
+  const fetchDepartments = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const response = await getAllDepartments();
+      setDepartments(response.data.data);
+    } catch (err) {
+      setError(err.response?.data?.message || "Failed to load departments");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleDepartmentFormChange = (e) => {
+    const { name, value, type, checked } = e.target;
+    setDepartmentForm(prev => ({
+      ...prev,
+      [name]: type === "checkbox" ? checked : value
+    }));
+  };
+
+  const openAddDepartmentModal = () => {
+    setEditingDepartment(null);
+    setDepartmentForm({
+      name: "",
+      description: "",
+      managerId: "",
       isActive: true
     });
+    setShowDepartmentModal(true);
+  };
 
-    if (activeUsers > 0) {
-      return res.status(400).json({
-        success: false,
-        message: `Cannot delete department with ${activeUsers} active users. Please reassign or deactivate users first.`
-      });
-    }
-
-    // Soft delete
-    department.isActive = false;
-    await department.save();
-
-    res.status(200).json({
-      success: true,
-      message: "Department deactivated successfully"
+  const openEditDepartmentModal = (department) => {
+    setEditingDepartment(department);
+    setDepartmentForm({
+      name: department.name,
+      description: department.description || "",
+      managerId: department.managerId?._id || "",
+      isActive: department.isActive
     });
-  } catch (error) {
-    console.error("Delete department error:", error);
-    res.status(500).json({
-      success: false,
-      message: "Failed to delete department",
-      error: error.message
-    });
-  }
-};
+    setShowDepartmentModal(true);
+  };
 
-// ==================== USER MANAGEMENT ====================
+  const handleDepartmentSubmit = async (e) => {
+    e.preventDefault();
+    setLoading(true);
+    setError(null);
 
-// Get all users (employees, managers, admins)
-exports.getAllUsers = async (req, res) => {
-  try {
-    const { role, departmentId, isActive } = req.query;
-
-    // Build filter
-    const filter = {};
-    if (role) filter.role = role;
-    if (departmentId) filter.departmentId = departmentId;
-    if (isActive !== undefined) filter.isActive = isActive === "true";
-
-    const users = await User.find(filter)
-      .populate("departmentId", "name")
-      .select("-password")
-      .sort({ createdAt: -1 });
-
-    res.status(200).json({
-      success: true,
-      data: users
-    });
-  } catch (error) {
-    console.error("Get all users error:", error);
-    res.status(500).json({
-      success: false,
-      message: "Failed to fetch users",
-      error: error.message
-    });
-  }
-};
-
-// Create a new user (employee/manager/admin)
-exports.createUser = async (req, res) => {
-  try {
-    const { fullName, email, password, role, departmentId } = req.body;
-
-    // Check if user already exists
-    const existingUser = await User.findOne({ email });
-    if (existingUser) {
-      return res.status(400).json({
-        success: false,
-        message: "User with this email already exists"
-      });
-    }
-
-    // Verify department exists
-    const department = await Department.findById(departmentId);
-    if (!department) {
-      return res.status(404).json({
-        success: false,
-        message: "Department not found"
-      });
-    }
-
-    // Hash password
-    const hashedPassword = await bcrypt.hash(password, 10);
-
-    // Create user
-    const user = await User.create({
-      fullName,
-      email,
-      password: hashedPassword,
-      role: role || "employee",
-      departmentId
-    });
-
-    // Remove password from response
-    const userResponse = user.toObject();
-    delete userResponse.password;
-
-    res.status(201).json({
-      success: true,
-      message: "User created successfully",
-      data: userResponse
-    });
-  } catch (error) {
-    console.error("Create user error:", error);
-    res.status(500).json({
-      success: false,
-      message: "Failed to create user",
-      error: error.message
-    });
-  }
-};
-
-// Update a user
-exports.updateUser = async (req, res) => {
-  try {
-    const { userId } = req.params;
-    const { fullName, email, password, role, departmentId, isActive } = req.body;
-
-    const user = await User.findById(userId);
-    if (!user) {
-      return res.status(404).json({
-        success: false,
-        message: "User not found"
-      });
-    }
-
-    // Check email uniqueness if being changed
-    if (email && email !== user.email) {
-      const existingUser = await User.findOne({ email });
-      if (existingUser) {
-        return res.status(400).json({
-          success: false,
-          message: "Email already in use"
-        });
+    try {
+      if (editingDepartment) {
+        await updateDepartment(editingDepartment._id, departmentForm);
+        setSuccessMessage("Department updated successfully!");
+      } else {
+        await createDepartment(departmentForm);
+        setSuccessMessage("Department created successfully!");
       }
+      setShowDepartmentModal(false);
+      fetchDepartments();
+      setTimeout(() => setSuccessMessage(null), 3000);
+    } catch (err) {
+      setError(err.response?.data?.message || "Failed to save department");
+      setTimeout(() => setError(null), 3000);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleDeleteDepartment = async (departmentId) => {
+    if (!window.confirm("Are you sure you want to delete this department?")) {
+      return;
     }
 
-    // Verify department if being changed
-    if (departmentId && departmentId !== user.departmentId.toString()) {
-      const department = await Department.findById(departmentId);
-      if (!department) {
-        return res.status(404).json({
-          success: false,
-          message: "Department not found"
-        });
+    setLoading(true);
+    setError(null);
+
+    try {
+      await deleteDepartment(departmentId);
+      setSuccessMessage("Department deleted successfully!");
+      fetchDepartments();
+      setTimeout(() => setSuccessMessage(null), 3000);
+    } catch (err) {
+      setError(err.response?.data?.message || "Failed to delete department");
+      setTimeout(() => setError(null), 3000);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // ==================== USER FUNCTIONS ====================
+
+  const fetchUsers = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const response = await getAllUsers();
+      setUsers(response.data.data);
+    } catch (err) {
+      setError(err.response?.data?.message || "Failed to load users");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleUserFormChange = (e) => {
+    const { name, value, type, checked } = e.target;
+    setUserForm(prev => ({
+      ...prev,
+      [name]: type === "checkbox" ? checked : value
+    }));
+  };
+
+  const openAddUserModal = () => {
+    setEditingUser(null);
+    setUserForm({
+      fullName: "",
+      email: "",
+      password: "",
+      role: "employee",
+      departmentId: "",
+      isActive: true
+    });
+    setShowUserModal(true);
+  };
+
+  const openEditUserModal = (user) => {
+    setEditingUser(user);
+    setUserForm({
+      fullName: user.fullName,
+      email: user.email,
+      password: "",
+      role: user.role,
+      departmentId: user.departmentId?._id || "",
+      isActive: user.isActive
+    });
+    setShowUserModal(true);
+  };
+
+  const handleUserSubmit = async (e) => {
+    e.preventDefault();
+    setLoading(true);
+    setError(null);
+
+    try {
+      const userData = { ...userForm };
+      if (editingUser && !userData.password) {
+        delete userData.password;
       }
-    }
 
-    // Update fields
-    if (fullName) user.fullName = fullName;
-    if (email) user.email = email;
-    if (password) user.password = await bcrypt.hash(password, 10);
-    if (role) user.role = role;
-    if (departmentId) user.departmentId = departmentId;
-    if (isActive !== undefined) user.isActive = isActive;
-
-    await user.save();
-
-    // Remove password from response
-    const userResponse = user.toObject();
-    delete userResponse.password;
-
-    res.status(200).json({
-      success: true,
-      message: "User updated successfully",
-      data: userResponse
-    });
-  } catch (error) {
-    console.error("Update user error:", error);
-    res.status(500).json({
-      success: false,
-      message: "Failed to update user",
-      error: error.message
-    });
-  }
-};
-
-// Delete a user (soft delete)
-exports.deleteUser = async (req, res) => {
-  try {
-    const { userId } = req.params;
-
-    const user = await User.findById(userId);
-    if (!user) {
-      return res.status(404).json({
-        success: false,
-        message: "User not found"
-      });
-    }
-
-    // Soft delete
-    user.isActive = false;
-    await user.save();
-
-    res.status(200).json({
-      success: true,
-      message: "User deactivated successfully"
-    });
-  } catch (error) {
-    console.error("Delete user error:", error);
-    res.status(500).json({
-      success: false,
-      message: "Failed to delete user",
-      error: error.message
-    });
-  }
-};
-
-// ==================== STOCK MANAGEMENT ====================
-
-// Get all stocks across all departments
-exports.getAllStocks = async (req, res) => {
-  try {
-    const { departmentId, category } = req.query;
-
-    // Build filter
-    const filter = {};
-    if (departmentId) filter.departmentId = departmentId;
-    if (category && category !== "all") filter.category = category;
-
-    const stocks = await Stock.find(filter)
-      .populate("departmentId", "name")
-      .populate("lastUpdatedBy", "fullName email")
-      .sort({ updatedAt: -1 });
-
-    res.status(200).json({
-      success: true,
-      data: stocks
-    });
-  } catch (error) {
-    console.error("Get all stocks error:", error);
-    res.status(500).json({
-      success: false,
-      message: "Failed to fetch stocks",
-      error: error.message
-    });
-  }
-};
-
-// Create a stock item for any department
-exports.createStock = async (req, res) => {
-  try {
-    const { departmentId, itemName, category, quantity, unit, remarks } = req.body;
-
-    // Verify department exists
-    const department = await Department.findById(departmentId);
-    if (!department) {
-      return res.status(404).json({
-        success: false,
-        message: "Department not found"
-      });
-    }
-
-    const stock = await Stock.create({
-      departmentId,
-      itemName,
-      category,
-      quantity,
-      unit,
-      remarks
-    });
-
-    const populatedStock = await Stock.findById(stock._id)
-      .populate("departmentId", "name")
-      .populate("lastUpdatedBy", "fullName email");
-
-    res.status(201).json({
-      success: true,
-      message: "Stock item created successfully",
-      data: populatedStock
-    });
-  } catch (error) {
-    console.error("Create stock error:", error);
-    res.status(500).json({
-      success: false,
-      message: "Failed to create stock item",
-      error: error.message
-    });
-  }
-};
-
-// Update a stock item
-exports.updateStock = async (req, res) => {
-  try {
-    const { stockId } = req.params;
-    const { itemName, category, quantity, unit, remarks, departmentId } = req.body;
-
-    const stock = await Stock.findById(stockId);
-    if (!stock) {
-      return res.status(404).json({
-        success: false,
-        message: "Stock item not found"
-      });
-    }
-
-    // Verify department if being changed
-    if (departmentId && departmentId !== stock.departmentId.toString()) {
-      const department = await Department.findById(departmentId);
-      if (!department) {
-        return res.status(404).json({
-          success: false,
-          message: "Department not found"
-        });
+      if (editingUser) {
+        await updateUser(editingUser._id, userData);
+        setSuccessMessage("User updated successfully!");
+      } else {
+        await createUser(userData);
+        setSuccessMessage("User created successfully!");
       }
+      setShowUserModal(false);
+      fetchUsers();
+      setTimeout(() => setSuccessMessage(null), 3000);
+    } catch (err) {
+      setError(err.response?.data?.message || "Failed to save user");
+      setTimeout(() => setError(null), 3000);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleDeleteUser = async (userId) => {
+    if (!window.confirm("Are you sure you want to delete this user?")) {
+      return;
     }
 
-    // Update fields
-    if (itemName) stock.itemName = itemName;
-    if (category) stock.category = category;
-    if (quantity !== undefined) stock.quantity = quantity;
-    if (unit) stock.unit = unit;
-    if (remarks !== undefined) stock.remarks = remarks;
-    if (departmentId) stock.departmentId = departmentId;
+    setLoading(true);
+    setError(null);
 
-    await stock.save();
+    try {
+      await deleteUser(userId);
+      setSuccessMessage("User deleted successfully!");
+      fetchUsers();
+      setTimeout(() => setSuccessMessage(null), 3000);
+    } catch (err) {
+      setError(err.response?.data?.message || "Failed to delete user");
+      setTimeout(() => setError(null), 3000);
+    } finally {
+      setLoading(false);
+    }
+  };
 
-    const populatedStock = await Stock.findById(stock._id)
-      .populate("departmentId", "name")
-      .populate("lastUpdatedBy", "fullName email");
+  // ==================== STOCK FUNCTIONS ====================
 
-    res.status(200).json({
-      success: true,
-      message: "Stock item updated successfully",
-      data: populatedStock
+  const fetchStocks = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const response = await getAllStocks();
+      setStocks(response.data.data);
+    } catch (err) {
+      setError(err.response?.data?.message || "Failed to load stocks");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleStockFormChange = (e) => {
+    const { name, value } = e.target;
+    setStockForm(prev => ({
+      ...prev,
+      [name]: value
+    }));
+  };
+
+  const openAddStockModal = () => {
+    setEditingStock(null);
+    setStockForm({
+      departmentId: "",
+      itemName: "",
+      category: "",
+      quantity: "",
+      unit: "",
+      remarks: ""
     });
-  } catch (error) {
-    console.error("Update stock error:", error);
-    res.status(500).json({
-      success: false,
-      message: "Failed to update stock item",
-      error: error.message
+    setShowStockModal(true);
+  };
+
+  const openEditStockModal = (stock) => {
+    setEditingStock(stock);
+    setStockForm({
+      departmentId: stock.departmentId?._id || "",
+      itemName: stock.itemName,
+      category: stock.category || "",
+      quantity: stock.quantity,
+      unit: stock.unit,
+      remarks: stock.remarks || ""
     });
-  }
-};
+    setShowStockModal(true);
+  };
 
-// Delete a stock item
-exports.deleteStock = async (req, res) => {
-  try {
-    const { stockId } = req.params;
+  const handleStockSubmit = async (e) => {
+    e.preventDefault();
+    setLoading(true);
+    setError(null);
 
-    const stock = await Stock.findByIdAndDelete(stockId);
-    if (!stock) {
-      return res.status(404).json({
-        success: false,
-        message: "Stock item not found"
-      });
+    try {
+      if (editingStock) {
+        await updateStock(editingStock._id, stockForm);
+        setSuccessMessage("Stock item updated successfully!");
+      } else {
+        await createStock(stockForm);
+        setSuccessMessage("Stock item added successfully!");
+      }
+      setShowStockModal(false);
+      fetchStocks();
+      setTimeout(() => setSuccessMessage(null), 3000);
+    } catch (err) {
+      setError(err.response?.data?.message || "Failed to save stock item");
+      setTimeout(() => setError(null), 3000);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleDeleteStock = async (stockId) => {
+    if (!window.confirm("Are you sure you want to delete this stock item?")) {
+      return;
     }
 
-    res.status(200).json({
-      success: true,
-      message: "Stock item deleted successfully"
+    setLoading(true);
+    setError(null);
+
+    try {
+      await deleteStock(stockId);
+      setSuccessMessage("Stock item deleted successfully!");
+      fetchStocks();
+      setTimeout(() => setSuccessMessage(null), 3000);
+    } catch (err) {
+      setError(err.response?.data?.message || "Failed to delete stock item");
+      setTimeout(() => setError(null), 3000);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // ==================== HELPER FUNCTIONS ====================
+
+  const getAvailableManagers = () => {
+    return users.filter(u => u.role === "manager");
+  };
+
+  const getFilteredUsers = () => {
+    return users.filter(user => {
+      const matchesSearch = 
+        user.fullName.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        user.email.toLowerCase().includes(searchTerm.toLowerCase());
+      const matchesRole = roleFilter === "All Roles" || user.role === roleFilter.toLowerCase();
+      const matchesDepartment = 
+        departmentFilter === "All Departments" || 
+        user.departmentId?.name === departmentFilter;
+      
+      return matchesSearch && matchesRole && matchesDepartment;
     });
-  } catch (error) {
-    console.error("Delete stock error:", error);
-    res.status(500).json({
-      success: false,
-      message: "Failed to delete stock item",
-      error: error.message
+  };
+
+  const getFilteredStocks = () => {
+    return stocks.filter(stock => {
+      const matchesSearch = stock.itemName.toLowerCase().includes(searchTerm.toLowerCase());
+      const matchesDepartment = 
+        departmentFilter === "All Departments" || 
+        stock.departmentId?.name === departmentFilter;
+      const matchesCategory = 
+        categoryFilter === "All Categories" || 
+        stock.category === categoryFilter;
+      
+      return matchesSearch && matchesDepartment && matchesCategory;
     });
+  };
+
+  // ==================== RENDER ====================
+
+  if (!user) {
+    return <div className="loading">Loading...</div>;
   }
+
+  return (
+    <div className="admin-dashboard">
+      {/* Header */}
+      <header className="dashboard-header">
+        <div className="header-content">
+          <h1>Admin Dashboard</h1>
+          <div className="user-info">
+            <span className="user-name">{user.fullName}</span>
+            <button onClick={handleLogout} className="logout-btn">
+              Logout
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Navigation Tabs */}
+      <nav className="dashboard-nav">
+        <button
+          className={`nav-tab ${activeTab === "dashboard" ? "active" : ""}`}
+          onClick={() => setActiveTab("dashboard")}
+        >
+          Dashboard
+        </button>
+        <button
+          className={`nav-tab ${activeTab === "departments" ? "active" : ""}`}
+          onClick={() => setActiveTab("departments")}
+        >
+          Departments
+        </button>
+        <button
+          className={`nav-tab ${activeTab === "users" ? "active" : ""}`}
+          onClick={() => setActiveTab("users")}
+        >
+          Users
+        </button>
+        <button
+          className={`nav-tab ${activeTab === "stocks" ? "active" : ""}`}
+          onClick={() => setActiveTab("stocks")}
+        >
+          Stocks
+        </button>
+      </nav>
+
+      {/* Alerts */}
+      {error && <div className="alert alert-error">{error}</div>}
+      {successMessage && <div className="alert alert-success">{successMessage}</div>}
+
+      {/* Main Content */}
+      <main className="dashboard-content">
+        {/* Dashboard Tab */}
+        {activeTab === "dashboard" && (
+          <div className="dashboard-section">
+            <h2>Overview</h2>
+            {loading ? (
+              <div className="loading">Loading dashboard data...</div>
+            ) : dashboardStats ? (
+              <>
+                <div className="stats-grid">
+                  <div className="stat-card">
+                    <h3>Total Departments</h3>
+                    <p className="stat-value">{dashboardStats.totalDepartments}</p>
+                  </div>
+                  <div className="stat-card">
+                    <h3>Total Users</h3>
+                    <p className="stat-value">{dashboardStats.totalUsers}</p>
+                  </div>
+                  <div className="stat-card">
+                    <h3>Total Stock Items</h3>
+                    <p className="stat-value">{dashboardStats.totalStocks}</p>
+                  </div>
+                  <div className="stat-card">
+                    <h3>Low Stock Alerts</h3>
+                    <p className="stat-value alert-count">{dashboardStats.lowStockCount}</p>
+                  </div>
+                </div>
+
+                {lowStockAlerts.length > 0 && (
+                  <div className="alerts-section">
+                    <h3>Low Stock Alerts</h3>
+                    <div className="alerts-list">
+                      {lowStockAlerts.map(alert => (
+                        <div key={alert._id} className="alert-item">
+                          <div className="alert-info">
+                            <strong>{alert.itemName}</strong>
+                            <span className="department-name">
+                              {alert.departmentId?.name}
+                            </span>
+                          </div>
+                          <div className="alert-quantity">
+                            <span className="quantity-value">{alert.quantity} {alert.unit}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="no-data">No dashboard data available</div>
+            )}
+          </div>
+        )}
+
+        {/* Departments Tab */}
+        {activeTab === "departments" && (
+          <div className="departments-section">
+            <div className="section-header">
+              <h2>Departments</h2>
+              <button onClick={openAddDepartmentModal} className="add-btn">
+                Add Department
+              </button>
+            </div>
+
+            {loading ? (
+              <div className="loading">Loading departments...</div>
+            ) : (
+              <div className="table-container">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Name</th>
+                      <th>Description</th>
+                      <th>Manager</th>
+                      <th>Status</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {departments.map(dept => (
+                      <tr key={dept._id}>
+                        <td>{dept.name}</td>
+                        <td>{dept.description || "N/A"}</td>
+                        <td>{dept.managerId?.fullName || "Not assigned"}</td>
+                        <td>
+                          <span className={`status-badge ${dept.isActive ? "active" : "inactive"}`}>
+                            {dept.isActive ? "Active" : "Inactive"}
+                          </span>
+                        </td>
+                        <td className="actions">
+                          <button
+                            onClick={() => openEditDepartmentModal(dept)}
+                            className="edit-btn"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            onClick={() => handleDeleteDepartment(dept._id)}
+                            className="delete-btn"
+                          >
+                            Delete
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Users Tab */}
+        {activeTab === "users" && (
+          <div className="users-section">
+            <div className="section-header">
+              <h2>Users</h2>
+              <button onClick={openAddUserModal} className="add-btn">
+                Add User
+              </button>
+            </div>
+
+            <div className="filters">
+              <input
+                type="text"
+                placeholder="Search users..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="search-input"
+              />
+              <select
+                value={roleFilter}
+                onChange={(e) => setRoleFilter(e.target.value)}
+                className="filter-select"
+              >
+                <option>All Roles</option>
+                <option>Admin</option>
+                <option>Manager</option>
+                <option>Employee</option>
+              </select>
+              <select
+                value={departmentFilter}
+                onChange={(e) => setDepartmentFilter(e.target.value)}
+                className="filter-select"
+              >
+                <option>All Departments</option>
+                {departments.map(dept => (
+                  <option key={dept._id}>{dept.name}</option>
+                ))}
+              </select>
+            </div>
+
+            {loading ? (
+              <div className="loading">Loading users...</div>
+            ) : (
+              <div className="table-container">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Name</th>
+                      <th>Email</th>
+                      <th>Role</th>
+                      <th>Department</th>
+                      <th>Status</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {getFilteredUsers().map(user => (
+                      <tr key={user._id}>
+                        <td>{user.fullName}</td>
+                        <td>{user.email}</td>
+                        <td>
+                          <span className={`role-badge ${user.role}`}>
+                            {user.role}
+                          </span>
+                        </td>
+                        <td>{user.departmentId?.name || "N/A"}</td>
+                        <td>
+                          <span className={`status-badge ${user.isActive ? "active" : "inactive"}`}>
+                            {user.isActive ? "Active" : "Inactive"}
+                          </span>
+                        </td>
+                        <td className="actions">
+                          <button
+                            onClick={() => openEditUserModal(user)}
+                            className="edit-btn"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            onClick={() => handleDeleteUser(user._id)}
+                            className="delete-btn"
+                          >
+                            Delete
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Stocks Tab */}
+        {activeTab === "stocks" && (
+          <div className="stocks-section">
+            <div className="section-header">
+              <h2>Stock Items</h2>
+              <button onClick={openAddStockModal} className="add-btn">
+                Add Stock Item
+              </button>
+            </div>
+
+            <div className="filters">
+              <input
+                type="text"
+                placeholder="Search stock items..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="search-input"
+              />
+              <select
+                value={departmentFilter}
+                onChange={(e) => setDepartmentFilter(e.target.value)}
+                className="filter-select"
+              >
+                <option>All Departments</option>
+                {departments.map(dept => (
+                  <option key={dept._id}>{dept.name}</option>
+                ))}
+              </select>
+              <select
+                value={categoryFilter}
+                onChange={(e) => setCategoryFilter(e.target.value)}
+                className="filter-select"
+              >
+                <option>All Categories</option>
+                <option>Raw Material</option>
+                <option>Semi-Finished</option>
+                <option>Finished Goods</option>
+              </select>
+            </div>
+
+            {loading ? (
+              <div className="loading">Loading stocks...</div>
+            ) : (
+              <div className="table-container">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Item Name</th>
+                      <th>Department</th>
+                      <th>Category</th>
+                      <th>Quantity</th>
+                      <th>Unit</th>
+                      <th>Remarks</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {getFilteredStocks().map(stock => (
+                      <tr key={stock._id}>
+                        <td>{stock.itemName}</td>
+                        <td>{stock.departmentId?.name || "N/A"}</td>
+                        <td>{stock.category || "N/A"}</td>
+                        <td>{stock.quantity}</td>
+                        <td>{stock.unit}</td>
+                        <td>{stock.remarks || "N/A"}</td>
+                        <td className="actions">
+                          <button
+                            onClick={() => openEditStockModal(stock)}
+                            className="edit-btn"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            onClick={() => handleDeleteStock(stock._id)}
+                            className="delete-btn"
+                          >
+                            Delete
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+      </main>
+
+      {/* Department Modal */}
+      {showDepartmentModal && (
+        <div className="modal-overlay" onClick={() => setShowDepartmentModal(false)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>{editingDepartment ? "Edit Department" : "Add Department"}</h3>
+              <button className="close-btn" onClick={() => setShowDepartmentModal(false)}>
+                ×
+              </button>
+            </div>
+            <form onSubmit={handleDepartmentSubmit} className="modal-form">
+              <div className="form-group">
+                <label>Department Name *</label>
+                <input
+                  type="text"
+                  name="name"
+                  value={departmentForm.name}
+                  onChange={handleDepartmentFormChange}
+                  required
+                />
+              </div>
+              <div className="form-group">
+                <label>Description</label>
+                <textarea
+                  name="description"
+                  value={departmentForm.description}
+                  onChange={handleDepartmentFormChange}
+                  rows="3"
+                />
+              </div>
+              <div className="form-group">
+                <label>Manager</label>
+                <select
+                  name="managerId"
+                  value={departmentForm.managerId}
+                  onChange={handleDepartmentFormChange}
+                >
+                  <option value="">No manager assigned</option>
+                  {getAvailableManagers().map(manager => (
+                    <option key={manager._id} value={manager._id}>
+                      {manager.fullName} ({manager.email})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="form-group checkbox-group">
+                <label>
+                  <input
+                    type="checkbox"
+                    name="isActive"
+                    checked={departmentForm.isActive}
+                    onChange={handleDepartmentFormChange}
+                  />
+                  Active
+                </label>
+              </div>
+              <div className="modal-actions">
+                <button type="button" onClick={() => setShowDepartmentModal(false)} className="cancel-btn">
+                  Cancel
+                </button>
+                <button type="submit" className="submit-btn" disabled={loading}>
+                  {loading ? "Saving..." : editingDepartment ? "Update" : "Create"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* User Modal */}
+      {showUserModal && (
+        <div className="modal-overlay" onClick={() => setShowUserModal(false)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>{editingUser ? "Edit User" : "Add User"}</h3>
+              <button className="close-btn" onClick={() => setShowUserModal(false)}>
+                ×
+              </button>
+            </div>
+            <form onSubmit={handleUserSubmit} className="modal-form">
+              <div className="form-group">
+                <label>Full Name *</label>
+                <input
+                  type="text"
+                  name="fullName"
+                  value={userForm.fullName}
+                  onChange={handleUserFormChange}
+                  required
+                />
+              </div>
+              <div className="form-group">
+                <label>Email *</label>
+                <input
+                  type="email"
+                  name="email"
+                  value={userForm.email}
+                  onChange={handleUserFormChange}
+                  required
+                />
+              </div>
+              <div className="form-group">
+                <label>Password {editingUser ? "(Leave blank to keep current)" : "*"}</label>
+                <input
+                  type="password"
+                  name="password"
+                  value={userForm.password}
+                  onChange={handleUserFormChange}
+                  required={!editingUser}
+                />
+              </div>
+              <div className="form-row">
+                <div className="form-group">
+                  <label>Role *</label>
+                  <select
+                    name="role"
+                    value={userForm.role}
+                    onChange={handleUserFormChange}
+                    required
+                  >
+                    <option value="employee">Employee</option>
+                    <option value="manager">Manager</option>
+                    <option value="admin">Admin</option>
+                  </select>
+                </div>
+                <div className="form-group">
+                  <label>Department *</label>
+                  <select
+                    name="departmentId"
+                    value={userForm.departmentId}
+                    onChange={handleUserFormChange}
+                    required
+                  >
+                    <option value="">Select department</option>
+                    {departments.map(dept => (
+                      <option key={dept._id} value={dept._id}>
+                        {dept.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div className="form-group checkbox-group">
+                <label>
+                  <input
+                    type="checkbox"
+                    name="isActive"
+                    checked={userForm.isActive}
+                    onChange={handleUserFormChange}
+                  />
+                  Active
+                </label>
+              </div>
+              <div className="modal-actions">
+                <button type="button" onClick={() => setShowUserModal(false)} className="cancel-btn">
+                  Cancel
+                </button>
+                <button type="submit" className="submit-btn" disabled={loading}>
+                  {loading ? "Saving..." : editingUser ? "Update" : "Create"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Stock Modal */}
+      {showStockModal && (
+        <div className="modal-overlay" onClick={() => setShowStockModal(false)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>{editingStock ? "Edit Stock Item" : "Add Stock Item"}</h3>
+              <button className="close-btn" onClick={() => setShowStockModal(false)}>
+                ×
+              </button>
+            </div>
+            <form onSubmit={handleStockSubmit} className="modal-form">
+              <div className="form-group">
+                <label>Department *</label>
+                <select
+                  name="departmentId"
+                  value={stockForm.departmentId}
+                  onChange={handleStockFormChange}
+                  required
+                >
+                  <option value="">Select department</option>
+                  {departments.map(dept => (
+                    <option key={dept._id} value={dept._id}>
+                      {dept.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="form-group">
+                <label>Item Name *</label>
+                <input
+                  type="text"
+                  name="itemName"
+                  value={stockForm.itemName}
+                  onChange={handleStockFormChange}
+                  placeholder="e.g., Cotton Yarn, Finished T-Shirts"
+                  required
+                />
+              </div>
+              <div className="form-group">
+                <label>Category</label>
+                <select
+                  name="category"
+                  value={stockForm.category}
+                  onChange={handleStockFormChange}
+                >
+                  <option value="">Select category</option>
+                  <option value="Raw Material">Raw Material</option>
+                  <option value="Semi-Finished">Semi-Finished</option>
+                  <option value="Finished Goods">Finished Goods</option>
+                </select>
+              </div>
+              <div className="form-row">
+                <div className="form-group">
+                  <label>Quantity *</label>
+                  <input
+                    type="number"
+                    name="quantity"
+                    value={stockForm.quantity}
+                    onChange={handleStockFormChange}
+                    min="0"
+                    step="0.01"
+                    required
+                  />
+                </div>
+                <div className="form-group">
+                  <label>Unit *</label>
+                  <input
+                    type="text"
+                    name="unit"
+                    value={stockForm.unit}
+                    onChange={handleStockFormChange}
+                    placeholder="kg, pcs, meters"
+                    required
+                  />
+                </div>
+              </div>
+              <div className="form-group">
+                <label>Remarks</label>
+                <textarea
+                  name="remarks"
+                  value={stockForm.remarks}
+                  onChange={handleStockFormChange}
+                  rows="3"
+                  placeholder="Additional notes (optional)"
+                />
+              </div>
+              <div className="modal-actions">
+                <button type="button" onClick={() => setShowStockModal(false)} className="cancel-btn">
+                  Cancel
+                </button>
+                <button type="submit" className="submit-btn" disabled={loading}>
+                  {loading ? "Saving..." : editingStock ? "Update" : "Add"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
 };
 
-// ==================== REPORTS & ANALYTICS ====================
-
-// Generate department-wise report
-exports.getDepartmentReport = async (req, res) => {
-  try {
-    const report = await Department.aggregate([
-      { $match: { isActive: true } },
-      {
-        $lookup: {
-          from: "users",
-          let: { deptId: "$_id" },
-          pipeline: [
-            { $match: { $expr: { $eq: ["$departmentId", "$$deptId"] } } },
-            { $group: { 
-              _id: "$role", 
-              count: { $sum: 1 } 
-            }}
-          ],
-          as: "usersByRole"
-        }
-      },
-      {
-        $lookup: {
-          from: "stocks",
-          let: { deptId: "$_id" },
-          pipeline: [
-            { $match: { $expr: { $eq: ["$departmentId", "$$deptId"] } } },
-            { $group: { 
-              _id: "$category", 
-              count: { $sum: 1 },
-              totalQuantity: { $sum: "$quantity" }
-            }}
-          ],
-          as: "stocksByCategory"
-        }
-      },
-      {
-        $project: {
-          name: 1,
-          description: 1,
-          usersByRole: 1,
-          stocksByCategory: 1,
-          totalEmployees: { $size: "$usersByRole" },
-          totalStockItems: { $size: "$stocksByCategory" }
-        }
-      }
-    ]);
-
-    res.status(200).json({
-      success: true,
-      data: report
-    });
-  } catch (error) {
-    console.error("Get department report error:", error);
-    res.status(500).json({
-      success: false,
-      message: "Failed to generate department report",
-      error: error.message
-    });
-  }
-};
-
-// Generate stock summary report
-exports.getStockSummaryReport = async (req, res) => {
-  try {
-    const summary = await Stock.aggregate([
-      {
-        $group: {
-          _id: {
-            department: "$departmentId",
-            category: "$category"
-          },
-          totalItems: { $sum: 1 },
-          totalQuantity: { $sum: "$quantity" },
-          items: { 
-            $push: {
-              itemName: "$itemName",
-              quantity: "$quantity",
-              unit: "$unit"
-            }
-          }
-        }
-      },
-      {
-        $lookup: {
-          from: "departments",
-          localField: "_id.department",
-          foreignField: "_id",
-          as: "departmentInfo"
-        }
-      },
-      {
-        $unwind: "$departmentInfo"
-      },
-      {
-        $project: {
-          department: "$departmentInfo.name",
-          category: "$_id.category",
-          totalItems: 1,
-          totalQuantity: 1,
-          items: 1
-        }
-      },
-      {
-        $sort: { department: 1, category: 1 }
-      }
-    ]);
-
-    res.status(200).json({
-      success: true,
-      data: summary
-    });
-  } catch (error) {
-    console.error("Get stock summary error:", error);
-    res.status(500).json({
-      success: false,
-      message: "Failed to generate stock summary",
-      error: error.message
-    });
-  }
-};
-
-// Get low stock alerts (items below threshold)
-exports.getLowStockAlerts = async (req, res) => {
-  try {
-    const threshold = parseInt(req.query.threshold) || 10;
-
-    const lowStockItems = await Stock.find({
-      quantity: { $lte: threshold }
-    })
-      .populate("departmentId", "name")
-      .populate("lastUpdatedBy", "fullName email")
-      .sort({ quantity: 1 });
-
-    res.status(200).json({
-      success: true,
-      data: {
-        threshold,
-        count: lowStockItems.length,
-        items: lowStockItems
-      }
-    });
-  } catch (error) {
-    console.error("Get low stock alerts error:", error);
-    res.status(500).json({
-      success: false,
-      message: "Failed to fetch low stock alerts",
-      error: error.message
-    });
-  }
-};
-
-module.exports = exports;
+export default AdminDashboard;
